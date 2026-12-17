@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./run.sh [path of the Go package to index]
+# Usage: ./run.sh [directory to index, with its subdirectories]
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

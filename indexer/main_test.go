@@ -170,3 +170,33 @@ func TestCalls(t *testing.T) {
 		}
 	}
 }
+
+func TestModuleWithoutRootPackage(t *testing.T) {
+	dir := copyFixture(t, "module")
+	if out, err := runIndexer(dir); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	got := query(t, dir, functionsSQL)
+	want := []string{
+		".~mmodule/cmd/one~s~p~nmain~s~p()|4096",
+		".~mmodule/cmd/two~s~p~nmain~s~p()|4096",
+		".~mmodule/internal/shared~s~p~nDo~s~p()|4096",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestDirectoryWithoutGoFiles(t *testing.T) {
+	dir := copyFixture(t, "module")
+	if err := os.RemoveAll(filepath.Join(dir, "cmd")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "internal")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runIndexer(dir)
+	if err == nil || !strings.Contains(out, "no Go package") {
+		t.Errorf("got error %v and output:\n%s", err, out)
+	}
+}

@@ -10,16 +10,19 @@ import (
 	"golang.org/x/tools/go/ssa/ssautil"
 )
 
-// loadCallGraph builds the call graph of the package in dir and of its
-// dependencies. It fails if any of them does not compile: SSA silently skips
-// such packages, which would produce a partial index.
+// loadCallGraph builds the call graph of the packages in dir and its
+// subdirectories, and of their dependencies. It fails if any of them does not
+// compile: SSA silently skips such packages, which would produce a partial index.
 func loadCallGraph(dir string) (*callgraph.Graph, error) {
 	initial, err := packages.Load(&packages.Config{
 		Mode: packages.LoadAllSyntax,
 		Dir:  dir,
-	})
+	}, "./...")
 	if err != nil {
 		return nil, fmt.Errorf("loading %s: %w", dir, err)
+	}
+	if len(initial) == 0 {
+		return nil, fmt.Errorf("no Go package in %s or its subdirectories", dir)
 	}
 
 	var errs []error

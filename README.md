@@ -14,12 +14,12 @@ Tested on Linux x86-64. You need Go 1.26 or later, `git`, `cmake`, a C/C++ compi
 ```sh
 ./scripts/build-native.sh         # once: downloads and builds SourcetrailDB at a pinned commit
 ./run.sh                          # indexes ./example, then opens Sourcetrail
-./run.sh /path/to/your/package    # indexes another package
+./run.sh /path/to/your/module     # indexes all the packages under a directory
 ```
 
-The index is written to `cg.srctrldb` in the indexed package. It embeds a copy of the source code, so do not commit it.
+The index is written to `cg.srctrldb` in the indexed directory. It embeds a copy of the source code, so do not commit it.
 
-If the package or one of its dependencies does not compile, indexing fails and the previous index is kept.
+If a package or one of its dependencies does not compile, indexing fails and the previous index is kept.
 
 To run the tests, build the native library, then run `go test ./indexer`. The tests that read the database are skipped if the `sqlite3` command is missing.
 
