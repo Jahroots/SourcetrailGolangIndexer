@@ -1,12 +1,20 @@
-ABSDIR=`pwd`/example
-if [ "$1" != "" ]
-then
-	ABSDIR=$1
+#!/usr/bin/env bash
+# Usage: ./run.sh [path of the Go package to index]
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+target=$(cd "${1:-$root/example}" && pwd)
+
+if [ ! -f "$root/bindings_golang/lib/libSourcetraildb.a" ]; then
+	echo "Native library missing, run $root/scripts/build-native.sh first." >&2
+	exit 1
 fi
 
-echo "Indexing" $ABSDIR "..."
+echo "Indexing $target ..."
+(cd "$root" && go run ./indexer -pkgPath="$target")
 
-export LD_LIBRARY_PATH=./bindings_golang:$LD_LIBRARY_PATH
-go run ./indexer/ -pkgPath=$ABSDIR
-
-sourcetrail $ABSDIR/cg.srctrlprj
+if ! command -v sourcetrail >/dev/null; then
+	echo "Index written to $target/cg.srctrldb, but sourcetrail is not in PATH." >&2
+	exit 1
+fi
+sourcetrail "$target/cg.srctrlprj"
