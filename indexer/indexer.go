@@ -2,8 +2,8 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
-	"sync"
+	"errors"
+	"go/types"
 
 	srctrl "SourcetrailGolangIndexer/bindings_golang"
 
@@ -11,78 +11,158 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-type Indexer struct {
-	DatabasePath string
-	wg           sync.WaitGroup
-}
-
-func (i Indexer) Open() error {
-	if !srctrl.Open(i.DatabasePath) {
-		return fmt.Errorf("ERROR: %#v", srctrl.GetLastError())
+// index replaces the content of db with the functions and calls of graph. It
+// runs in one transaction: on failure, the previous content is restored.
+func index(db store, graph *callgraph.Graph) error {
+	if err := db.Begin(); err != nil {
+		return err
 	}
-	srctrl.Clear()
+	err := db.Clear()
+	if err == nil {
+		i := indexer{db: db, files: map[string]int{}, packages: map[string]bool{}, funcs: map[*ssa.Function]int{}}
+		err = i.registerGraph(graph)
+	}
+	if err == nil {
+		err = db.Commit()
+	}
+	if err != nil {
+		return errors.Join(err, db.Rollback())
+	}
 	return nil
 }
 
-func (i Indexer) BeginTransaction() {
-	srctrl.BeginTransaction()
+// indexer remembers what is already in db to record everything only once.
+type indexer struct {
+	db       store
+	files    map[string]int
+	packages map[string]bool
+	funcs    map[*ssa.Function]int
 }
 
-func (i Indexer) CommitTransaction() {
-	srctrl.CommitTransaction()
+func (i *indexer) registerGraph(graph *callgraph.Graph) error {
+	for f, node := range graph.Nodes {
+		if f == nil || isPackageInitializer(f) {
+			continue
+		}
+		if _, err := i.registerFunc(f); err != nil {
+			return err
+		}
+		for _, e := range node.Out {
+			if err := i.registerCall(e); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
-func (i Indexer) Close() {
-	i.wg.Wait()
-	srctrl.Close()
-}
-
-func (i Indexer) registerCallByEdge(e *callgraph.Edge) int {
-	i.BeginTransaction()
-	defer i.CommitTransaction()
-	callerId := i.registerFunc(e.Caller.Func)
-	calleeId := i.registerFunc(e.Callee.Func)
-	referenceId := srctrl.RecordReference(callerId, calleeId, srctrl.REFERENCE_CALL)
-
-	p := e.Site.Pos()
-	prog := e.Callee.Func.Prog
-	position := prog.Fset.Position(p)
-
-	fileId := srctrl.RecordFile(position.Filename)
-	srctrl.RecordReferenceLocation(referenceId, fileId, position.Line, position.Column-len(e.Callee.Func.Name()), position.Line, position.Column-1)
-	return referenceId
-}
-
-func (i Indexer) registerFunc(f *ssa.Function) int {
-	i.wg.Add(1)
-	i.BeginTransaction()
-	defer i.CommitTransaction()
-
-	prog := f.Prog
-	position := prog.Fset.Position(f.Pos())
-
-	fileId := srctrl.RecordFile(position.Filename)
-	srctrl.RecordFileLanguage(fileId, "cpp")
-
-	pkg_name := ""
-	if f.Pkg != nil && f.Pkg.Pkg != nil {
-		pkg_name = f.Pkg.Pkg.Name()
+func (i *indexer) registerCall(e *callgraph.Edge) error {
+	callerID, err := i.registerFunc(e.Caller.Func)
+	if err != nil {
+		return err
+	}
+	callee := e.Callee.Func
+	calleeID, err := i.registerFunc(callee)
+	if err != nil {
+		return err
+	}
+	callID, err := i.db.Call(callerID, calleeID)
+	if err != nil {
+		return err
 	}
 
-	Results := f.Signature.Results().String()
-	if Results == "()" {
-		Results = ""
+	// Calls made by synthetic functions have no position.
+	position := callee.Prog.Fset.Position(e.Site.Pos())
+	if !position.IsValid() {
+		return nil
+	}
+	fileID, err := i.registerFile(position.Filename)
+	if err != nil {
+		return err
+	}
+	return i.db.CallLocation(callID, location{fileID, position.Line, position.Column - len(callee.Name()), position.Column - 1})
+}
+
+func (i *indexer) registerFunc(f *ssa.Function) (int, error) {
+	if id, ok := i.funcs[f]; ok {
+		return id, nil
 	}
 
-	nh := NameHierarchy{".", []NameElement{}}
-	nh.push_back(NameElement{pkg_name, f.Name(), f.Signature.Params().String() + Results})
+	pkg := packageOf(f)
+	if pkg != nil && !i.packages[pkg.Path()] {
+		if _, err := i.db.Symbol(serializeName(NameElement{Name: pkg.Path()}), srctrl.SYMBOL_PACKAGE); err != nil {
+			return 0, err
+		}
+		i.packages[pkg.Path()] = true
+	}
 
-	symbolId := srctrl.RecordSymbol(nh.string())
-	srctrl.RecordSymbolLocation(symbolId, fileId, position.Line, position.Column, position.Line, position.Column+len(f.Name())-1)
-	srctrl.RecordSymbolDefinitionKind(symbolId, srctrl.DEFINITION_EXPLICIT)
-	srctrl.RecordSymbolKind(symbolId, srctrl.SYMBOL_FUNCTION)
-	i.wg.Done()
-	return symbolId
+	kind := srctrl.SYMBOL_FUNCTION
+	if f.Signature.Recv() != nil {
+		kind = srctrl.SYMBOL_METHOD
+	}
+	id, err := i.db.Symbol(funcName(f, pkg), kind)
+	if err != nil {
+		return 0, err
+	}
+	i.funcs[f] = id
+
+	// Functions synthesized by the compiler may have no position.
+	position := f.Prog.Fset.Position(f.Pos())
+	if !position.IsValid() {
+		return id, nil
+	}
+	fileID, err := i.registerFile(position.Filename)
+	if err != nil {
+		return 0, err
+	}
+	return id, i.db.SymbolLocation(id, location{fileID, position.Line, position.Column, position.Column + len(f.Name()) - 1})
+}
+
+func (i *indexer) registerFile(path string) (int, error) {
+	if id, ok := i.files[path]; ok {
+		return id, nil
+	}
+	id, err := i.db.File(path)
+	if err != nil {
+		return 0, err
+	}
+	i.files[path] = id
+	return id, nil
+}
+
+// isPackageInitializer reports whether f is the synthetic function that runs
+// the variable initializers and init functions of a package.
+func isPackageInitializer(f *ssa.Function) bool {
+	return f.Pkg != nil && f.Pkg.Func("init") == f
+}
+
+// packageOf returns the package declaring f, or nil if there is none, as for
+// error.Error. Wrappers and generic instances only know it through their object.
+func packageOf(f *ssa.Function) *types.Package {
+	if f.Pkg != nil {
+		return f.Pkg.Pkg
+	}
+	if f.Object() != nil {
+		return f.Object().Pkg()
+	}
+	if f.Parent() != nil {
+		return packageOf(f.Parent())
+	}
+	return nil
+}
+
+// funcName returns the serialized name of f: its import path, then its name
+// with the receiver if any, such as "(*T).Method".
+func funcName(f *ssa.Function, pkg *types.Package) string {
+	results := f.Signature.Results().String()
+	if results == "()" {
+		results = ""
+	}
+	fn := NameElement{Name: f.RelString(pkg), Postfix: f.Signature.Params().String() + results}
+	if pkg == nil {
+		return serializeName(fn)
+	}
+	return serializeName(NameElement{Name: pkg.Path()}, fn)
 }
 
 type NameHierarchy struct {
@@ -90,20 +170,14 @@ type NameHierarchy struct {
 	NameElements  []NameElement `json:"name_elements"`
 }
 
-func (nh *NameHierarchy) push_back(e NameElement) {
-	nh.NameElements = append(nh.NameElements, e)
-}
-func (nh *NameHierarchy) pop() {
-	nh.NameElements = nh.NameElements[:len(nh.NameElements)-1]
-}
-
-func (nh *NameHierarchy) string() string {
-	ret, _ := json.Marshal(nh)
-	return string(ret)
-}
-
 type NameElement struct {
 	Prefix  string `json:"prefix"`
 	Name    string `json:"name"`
 	Postfix string `json:"postfix"`
+}
+
+func serializeName(elements ...NameElement) string {
+	// Marshaling plain strings cannot fail.
+	ret, _ := json.Marshal(NameHierarchy{".", elements})
+	return string(ret)
 }
