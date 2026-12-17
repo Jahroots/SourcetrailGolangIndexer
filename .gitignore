@@ -13,3 +13,15 @@
 
 # Dependency directories (remove the comment below to include it)
 # vendor/
+
+# Native library and its sources, produced by scripts/build-native.sh
+/.build/
+/bindings_golang/lib/
+
+# Editor swap files
+*.swp
+
+# Generated Sourcetrail databases (they embed the indexed source code)
+*.srctrldb
+*.srctrldb-journal
+*.srctrlbm
