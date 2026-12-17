@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./run.sh [directory to index, with its subdirectories]
+# Usage: ./run.sh [directory to index, with its subdirectories [-all]]
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -11,7 +11,7 @@ if [ ! -f "$root/bindings_golang/lib/libSourcetraildb.a" ]; then
 fi
 
 echo "Indexing $target ..."
-(cd "$root" && go run ./indexer -pkgPath="$target")
+(cd "$root" && go run ./indexer -pkgPath="$target" "${@:2}")
 
 if ! command -v sourcetrail >/dev/null; then
 	echo "Index written to $target/cg.srctrldb, but sourcetrail is not in PATH." >&2

@@ -51,7 +51,7 @@ func (s *spyStore) Call(callerID, calleeID int) (int, error) {
 // indexWithSpy indexes the package in dir after letting setup alter the store.
 func indexWithSpy(t *testing.T, dir string, setup func(*spyStore)) (*spyStore, error) {
 	t.Helper()
-	graph, err := loadCallGraph(dir)
+	graph, own, err := loadCallGraph(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func indexWithSpy(t *testing.T, dir string, setup func(*spyStore)) (*spyStore, e
 	}()
 	spy := &spyStore{store: db, symbols: map[string]int{}}
 	setup(spy)
-	return spy, index(spy, graph)
+	return spy, index(spy, graph, own)
 }
 
 func TestIndexUsesOneTransaction(t *testing.T) {

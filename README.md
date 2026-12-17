@@ -15,7 +15,10 @@ Tested on Linux x86-64. You need Go 1.26 or later, `git`, `cmake`, a C/C++ compi
 ./scripts/build-native.sh         # once: downloads and builds SourcetrailDB at a pinned commit
 ./run.sh                          # indexes ./example, then opens Sourcetrail
 ./run.sh /path/to/your/module     # indexes all the packages under a directory
+./run.sh /path/to/your/module -all
 ```
+
+By default, the index contains the functions of your module, the calls they make and the functions they call. With `-all`, it also contains the calls made inside the dependencies and the standard library, which is much larger.
 
 The index is written to `cg.srctrldb` in the indexed directory. It embeds a copy of the source code, so do not commit it.
 

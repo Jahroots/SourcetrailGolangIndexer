@@ -37,8 +37,8 @@ func copyFixture(t *testing.T, name string) string {
 	return dir
 }
 
-func runIndexer(dir string) (string, error) {
-	out, err := exec.Command(binary, "-pkgPath="+dir).CombinedOutput()
+func runIndexer(dir string, args ...string) (string, error) {
+	out, err := exec.Command(binary, append(args, "-pkgPath="+dir)...).CombinedOutput()
 	return string(out), err
 }
 
@@ -198,5 +198,50 @@ func TestDirectoryWithoutGoFiles(t *testing.T) {
 	out, err := runIndexer(dir)
 	if err == nil || !strings.Contains(out, "no Go package") {
 		t.Errorf("got error %v and output:\n%s", err, out)
+	}
+}
+
+func TestDependenciesAreFiltered(t *testing.T) {
+	const strconvCalls = `SELECT count(*) FROM edge e JOIN node n ON n.id = e.source_node_id
+		WHERE e.type = 8 AND n.serialized_name LIKE '%mstrconv%'`
+	itoa := ".~mstrconv~s~p~nItoa~s~p(i_int)(string)|4096"
+
+	dir := copyFixture(t, "filter")
+	if out, err := runIndexer(dir); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	got := query(t, dir, functionsSQL)
+	want := []string{
+		".~mfilter/cmd~s~p~nmain~s~p()|4096",
+		".~mfilter/lib~s~p~nFormat~s~p()(string)|4096",
+		".~mfilter/lib~s~p~nUnused~s~p()|4096",
+		itoa,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if n := query(t, dir, strconvCalls); n[0] != "0" {
+		t.Errorf("%s calls made by strconv are indexed", n[0])
+	}
+
+	if out, err := runIndexer(dir, "-all"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if n := query(t, dir, strconvCalls); n[0] == "0" {
+		t.Error("-all does not index the calls made by strconv")
+	}
+}
+
+// Packages of the same module are kept even outside the target directory.
+func TestSubdirectoryKeepsItsModule(t *testing.T) {
+	dir := copyFixture(t, "filter")
+	cmd := filepath.Join(dir, "cmd")
+	if out, err := runIndexer(cmd); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	const calls = `SELECT count(*) FROM edge e JOIN node n ON n.id = e.source_node_id
+		WHERE e.type = 8 AND n.serialized_name LIKE '%mfilter/lib%'`
+	if n := query(t, cmd, calls); n[0] != "1" {
+		t.Errorf("got %s calls from filter/lib, want 1", n[0])
 	}
 }

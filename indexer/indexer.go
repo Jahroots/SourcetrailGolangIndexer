@@ -11,16 +11,18 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// index replaces the content of db with the functions and calls of graph. It
-// runs in one transaction: on failure, the previous content is restored.
-func index(db store, graph *callgraph.Graph) error {
+// index replaces the content of db with the functions of the own packages, the
+// calls they make, and the functions they call. If own is nil, it indexes the
+// whole graph. It runs in one transaction: on failure, the previous content is
+// restored.
+func index(db store, graph *callgraph.Graph, own map[*types.Package]bool) error {
 	if err := db.Begin(); err != nil {
 		return err
 	}
 	err := db.Clear()
 	if err == nil {
 		i := indexer{db: db, files: map[string]int{}, packages: map[string]bool{}, funcs: map[*ssa.Function]int{}}
-		err = i.registerGraph(graph)
+		err = i.registerGraph(graph, own)
 	}
 	if err == nil {
 		err = db.Commit()
@@ -39,9 +41,12 @@ type indexer struct {
 	funcs    map[*ssa.Function]int
 }
 
-func (i *indexer) registerGraph(graph *callgraph.Graph) error {
+func (i *indexer) registerGraph(graph *callgraph.Graph, own map[*types.Package]bool) error {
 	for f, node := range graph.Nodes {
 		if f == nil || isPackageInitializer(f) {
+			continue
+		}
+		if own != nil && !own[packageOf(f)] {
 			continue
 		}
 		if _, err := i.registerFunc(f); err != nil {
