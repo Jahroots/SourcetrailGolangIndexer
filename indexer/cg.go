@@ -1,44 +1,38 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+
+	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/callgraph/cha"
 	"golang.org/x/tools/go/packages"
-	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/ssa/ssautil"
 )
 
-func cg(packagePath string) {
-
-	prog := createProg(packagePath)
-
-	cg := cha.CallGraph(prog)
-	for k, v := range cg.Nodes {
-		if k != nil && k.Name() != "init" {
-			indexer.registerFunc(k)
-			if len(v.Out) > 0 {
-				for _, e := range v.Out {
-					indexer.registerFunc(e.Callee.Func)
-					indexer.registerCallByEdge(e)
-				}
-			}
-		}
-	}
-}
-
-func createProg(packagePath string) *ssa.Program {
-	cfg := &packages.Config{
-		Mode:  packages.LoadAllSyntax,
-		Dir:   packagePath,
-		Tests: false,
-	}
-
-	initial, err := packages.Load(cfg)
+// loadCallGraph builds the call graph of the package in dir and of its
+// dependencies. It fails if any of them does not compile: SSA silently skips
+// such packages, which would produce a partial index.
+func loadCallGraph(dir string) (*callgraph.Graph, error) {
+	initial, err := packages.Load(&packages.Config{
+		Mode: packages.LoadAllSyntax,
+		Dir:  dir,
+	})
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("loading %s: %w", dir, err)
+	}
+
+	var errs []error
+	packages.Visit(initial, nil, func(p *packages.Package) {
+		for _, e := range p.Errors {
+			errs = append(errs, e)
+		}
+	})
+	if len(errs) > 0 {
+		return nil, fmt.Errorf("loading %s: %w", dir, errors.Join(errs...))
 	}
 
 	prog, _ := ssautil.AllPackages(initial, 0)
 	prog.Build()
-
-	return prog
+	return cha.CallGraph(prog), nil
 }
